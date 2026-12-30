@@ -6,7 +6,7 @@
   var FS = 'precision highp float;uniform sampler2D tx;uniform float sh,t;varying vec2 uv,p;varying float lt;float h(float x){return fract(sin(x*91.7)*43758.5);}float n(float x){float i=floor(x),f=fract(x);return mix(h(i),h(i+1.),f*f*(3.-2.*f));}void main(){float j=t>0.?(n(p.x*70.)*.5+n(p.x*190.)*.5)*.010:0.;if(p.y<j)discard;vec3 c=texture2D(tx,uv).rgb;if(t>0.&&p.y<j+.005)c=mix(c,vec3(1.),.7);gl_FragColor=vec4(c*lt*sh,1.);}';
   var hero = document.querySelector('.hero'), cv = document.querySelector('.pin canvas'), say = document.querySelector('.say'); if (!cv) return;
   var im = function (u) { return new Promise(function (ok, no) { var i = new Image(); i.onload = function () { ok(i); }; i.onerror = no; i.src = u; }); };
-  Promise.all(['assets/yil.webp', 'assets/ilk.webp', 'assets/son.webp'].map(im)).then(function (I) {
+  Promise.all(['yil', 'ilk', 'son'].map(function (n) { return 'assets/' + (window.dayLang && dayLang() === 'en' ? 'en/' : '') + n + '.webp'; }).map(im)).then(function (I) {
     var g = cv.getContext('webgl', { alpha: true, antialias: true, preserveDrawingBuffer: false }); if (!g) return;
     var sh = function (t, s) { var o = g.createShader(t); g.shaderSource(o, s); g.compileShader(o); return o; }, p = g.createProgram(); g.attachShader(p, sh(g.VERTEX_SHADER, VS)); g.attachShader(p, sh(g.FRAGMENT_SHADER, FS)); g.linkProgram(p); if (!g.getProgramParameter(p, g.LINK_STATUS)) return; g.useProgram(p);
     var L = {}; ['res', 'ctr', 'cell', 't', 'dir', 'sd', 'asp', 'lw', 'tx', 'sh'].forEach(function (k) { L[k] = g.getUniformLocation(p, k); });
