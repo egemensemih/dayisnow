@@ -117,6 +117,8 @@ def paylas(gun, parca, hid, govde):
 
 def main():
     gun = os.environ.get("GUN", "").strip() or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    if DENEME and gun < "2027-01-01":  # deneme, yayın başlamadan da ilk günü sınar
+        gun = "2027-01-01"
     ay, g = gun[:7], gun[8:]
     dosya = KOK / "ig" / ay / "icerik.json"
     if not dosya.exists():
