@@ -7,7 +7,6 @@ Aynı gün ikinci kez çalışırsa yalnızca eksik kalanı paylaşır. Kullanı
 import datetime, json, os, pathlib, sys, time, urllib.error, urllib.parse, urllib.request, uuid
 
 HESAP = "dayisnowapp"
-APP_ID = "6854127151"
 API = "https://zernio.com/api/v1"
 SITELER = ["https://dayisnow.denedik.co", "https://raw.githubusercontent.com/egemensemih/dayisnow/main"]
 KOK = pathlib.Path(__file__).resolve().parents[2]
@@ -79,16 +78,7 @@ def adresler(yollar):
     raise Hata("Görseller sitede bulunamadı: " + yollar[0])
 
 
-def kapanis():
-    """Son satır: uygulama paylaşım anında App Store'da açıksa öyle yazar, açık değilse mağazada olduğunu söylemez."""
-    ad = "dayisnow is a daily tear-off calendar app, "
-    try:
-        with urllib.request.urlopen(f"https://itunes.apple.com/lookup?id={APP_ID}&country=us&t={int(time.time())}", timeout=30) as c:
-            if json.loads(c.read()).get("resultCount", 0):
-                return ad + "free on the App Store. Link in bio."
-    except (OSError, ValueError):
-        pass
-    return ad + "free for iPhone. Link in bio."
+KAPANIS = "dayisnow is a daily tear-off calendar app, free on the App Store. Link in bio."
 
 
 def paylas(gun, parca, hid, govde):
@@ -136,7 +126,7 @@ def main():
         print(f"{gun} zaten paylaşıldı."); return 0
     hid = hesap()
     f = adresler([f"ig/{ay}/{g}/{q}.jpg" for q in ("p1", "p2", "p3", "p4", "s1", "s2")])
-    metin = f"{x['caption']}\n\n{kapanis()}\n\n{x['tags']}"
+    metin = f"{x['caption']}\n\n{KAPANIS}\n\n{x['tags']}"
     ig = lambda **k: [{"platform": "instagram", "accountId": hid, **k}]
     isler = [("gonderi", {"content": metin, "mediaItems": [{"type": "image", "url": u, "altText": a} for u, a in zip(f[:4], x["alt"])], "platforms": ig(), "publishNow": True})]
     isler += [(f"hikaye{i}", {"mediaItems": [{"type": "image", "url": u}], "platforms": ig(platformSpecificData={"contentType": "story"}), "publishNow": True}) for i, u in ((1, f[4]), (2, f[5]))]
