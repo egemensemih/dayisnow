@@ -80,13 +80,15 @@ def adresler(yollar):
 
 
 def kapanis():
-    """Uygulama App Store'da açıldıysa bağlantı satırı; açılmadıysa yakında; öğrenilemezse adı yeter."""
+    """Son satır: uygulama paylaşım anında App Store'da açıksa öyle yazar, açık değilse mağazada olduğunu söylemez."""
+    ad = "dayisnow is a daily tear-off calendar app, "
     try:
         with urllib.request.urlopen(f"https://itunes.apple.com/lookup?id={APP_ID}&country=us&t={int(time.time())}", timeout=30) as c:
-            n = json.loads(c.read()).get("resultCount", 0)
-        return "dayisnow is free on the App Store. Link in bio." if n else "dayisnow, a tear-off calendar for your phone. Coming soon to the App Store."
+            if json.loads(c.read()).get("resultCount", 0):
+                return ad + "free on the App Store. Link in bio."
     except (OSError, ValueError):
-        return "dayisnow, a tear-off calendar for your phone."
+        pass
+    return ad + "free for iPhone. Link in bio."
 
 
 def paylas(gun, parca, hid, govde):
