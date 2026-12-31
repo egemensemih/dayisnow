@@ -1,0 +1,51 @@
+name: Instagram
+
+on:
+  schedule:
+    - cron: "7 12 * * *"     # her gün 15:07 İstanbul · 07:07 New York
+    - cron: "37 12 * * *"    # sonrakiler yedek: paylaşıldıysa hiçbir şey yapmaz
+    - cron: "37 13 * * *"
+    - cron: "37 15 * * *"
+    - cron: "7 18 * * *"
+  workflow_dispatch:
+    inputs:
+      deneme:
+        description: "Sadece dene, paylaşma"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: instagram
+  cancel-in-progress: false
+
+jobs:
+  paylas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          sparse-checkout: |
+            .github
+            ig/*/icerik.json
+          sparse-checkout-cone-mode: false
+      - name: Paylaş
+        env:
+          ZERNIO_KEY: ${{ secrets.ZERNIO_KEY }}
+          DENEME: ${{ inputs.deneme }}
+        run: python3 .github/instagram/paylas.py
+      - name: Kaydet
+        if: always()
+        run: |
+          [ -f .github/instagram/durum.json ] || exit 0
+          git config user.name "dayisnow-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --sparse .github/instagram/durum.json
+          git diff --cached --quiet && exit 0
+          git commit -q -m "Instagram: $(date -u +%F)"
+          for w in 5 15 30 60; do git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0; sleep $w; done
+          exit 1
