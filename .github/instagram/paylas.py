@@ -1,13 +1,15 @@
 """@dayisnowapp günlük paylaşımı: 4 karelik gönderi + 2 hikâye.
 
 Görseller sitede hazır durur (ig/YYYY-AA/GG/), metinler ig/YYYY-AA/icerik.json içindedir.
-Paylaşım Zernio üzerinden yapılır; anahtar GitHub'da ZERNIO_KEY gizli anahtarı olarak durur.
-Aynı gün ikinci kez çalışırsa yalnızca eksik kalanı paylaşır. Kullanıcı adı dayisnowapp değilse hiçbir şey göndermez.
+GitHub zamanlayıcısı saatlerce gecikebildiği için bot yarının paylaşımını bir gün önceden Zernio'ya saatiyle bırakır;
+tam saatinde Zernio yayınlar. Bugünün eksiği varsa hemen paylaşır. Metin ya da görsel değişirse planı yeniler.
+Kullanıcı adı dayisnowapp değilse hiçbir şey göndermez. Anahtar GitHub'da ZERNIO_KEY gizli anahtarıdır.
 """
-import datetime, json, os, pathlib, sys, time, urllib.error, urllib.parse, urllib.request, uuid
+import datetime, hashlib, json, os, pathlib, sys, time, urllib.error, urllib.parse, urllib.request, uuid
 
 HESAP = "dayisnowapp"
 API = "https://zernio.com/api/v1"
+SAATLER = {"gonderi": "08:07", "hikaye1": "08:10", "hikaye2": "08:13"}  # UTC; 11:07 İstanbul, 03:07 New York
 SITELER = ["https://dayisnow.denedik.co", "https://raw.githubusercontent.com/egemensemih/dayisnow/main"]
 KOK = pathlib.Path(__file__).resolve().parents[2]
 DURUM = pathlib.Path(__file__).with_name("durum.json")
@@ -81,66 +83,141 @@ def adresler(yollar):
 KAPANIS = "dayisnow is a daily tear-off calendar app, free on the App Store. Link in bio."
 
 
-def paylas(gun, parca, hid, govde):
-    """Bir gönderi ya da hikâye paylaşır, Instagram'a çıkana kadar bekler."""
-    kod, j = istek("POST", "posts", govde, str(uuid.uuid5(uuid.NAMESPACE_URL, f"dayisnow:{gun}:{parca}")))
+def simdi():
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def durumu(p):
+    """Zernio gönderi kaydı → (durum, instagram adresi, hata)."""
+    pl = [x for x in p.get("platforms") or [] if isinstance(x, dict)] or [{}]
+    st = str(p.get("status") or "").lower()
+    if st not in ("published", "failed", "cancelled", "scheduled"):
+        st = str(pl[0].get("status") or st).lower()
+    return st, str(pl[0].get("platformPostUrl") or ""), temiz(pl[0].get("errorMessage") or pl[0].get("platformError") or pl[0].get("error") or p.get("error") or "")[:300]
+
+
+def govde_icinden(j):
+    return j.get("post") if isinstance(j.get("post"), dict) else j
+
+
+def gonder(ad, govde, zaman, tekil):
+    """Hemen paylaşır (zaman yoksa) ya da verilen saate planlar → durum kaydı."""
+    govde = {**govde, "publishNow": True} if zaman is None else {**govde, "scheduledFor": zaman.strftime("%Y-%m-%dT%H:%M:%SZ"), "timezone": "UTC"}
+    kod, j = istek("POST", "posts", govde, tekil)
     if kod == 409:  # aynı içerik zaten gönderilmiş
         e = j.get("error") if isinstance(j.get("error"), dict) else j
-        return {"id": str((e.get("details") or {}).get("existingPostId") or ""), "url": "", "not": "zaten gönderilmiş"}
+        det = e.get("details") or j.get("details") or {}
+        eski = str(det.get("existingPostId") or "")
+        return {"id": eski, "not": "zaten gönderilmiş", **({"plan": simdi().strftime("%Y-%m-%d %H:%M")} if eski else {})}
     if kod >= 400:
-        raise Hata(f"{parca}: Zernio {kod}: {mesaj(j)}")
-    p = j.get("post") if isinstance(j.get("post"), dict) else j
+        raise Hata(f"{ad}: Zernio {kod}: {mesaj(j)}")
+    p = govde_icinden(j)
     pid = str(p.get("_id") or p.get("id") or "")
-    for i in range(40):
-        pl = [x for x in p.get("platforms") or [] if isinstance(x, dict)] or [{}]
-        st = str(pl[0].get("status") or p.get("status") or "").lower()
+    if zaman is not None:
+        if not pid:
+            raise Hata(f"{ad}: Zernio planı kaydetmedi.")
+        return {"id": pid, "plan": zaman.strftime("%Y-%m-%d %H:%M")}
+    for _ in range(40):
+        st, url, hata = durumu(p)
         if st == "published":
-            return {"id": pid, "url": str(pl[0].get("platformPostUrl") or "")}
+            return {"id": pid, "url": url, "saat": simdi().strftime("%H:%M")}
         if st in ("failed", "cancelled"):
-            raise Hata(f"{parca}: Instagram kabul etmedi: {temiz(pl[0].get('platformError') or pl[0].get('error') or p.get('error') or st)[:300]}")
+            return {"id": pid, "plan": simdi().strftime("%Y-%m-%d %H:%M"), "hata": hata or st}  # sonraki turda yeniden denenir
         if not pid:
             break
         time.sleep(8)
         kod, j = istek("GET", f"posts/{urllib.parse.quote(pid)}")
         if kod < 400:
-            p = j.get("post") if isinstance(j.get("post"), dict) else j
-    return {"id": pid, "url": "", "not": "gönderildi, sonucu beklenirken süre doldu"}
+            p = govde_icinden(j)
+    return {"id": pid, "plan": simdi().strftime("%Y-%m-%d %H:%M"), "not": "gönderildi, sonucu sonraki turda okunacak"}
+
+
+def icerik(gun):
+    dosya = KOK / "ig" / gun[:7] / "icerik.json"
+    return json.loads(dosya.read_text("utf-8")).get(gun) if dosya.exists() else None
+
+
+def isler(gun, x, hid):
+    """Günün üç paylaşımı: ad → (Zernio gövdesi, içerik özeti)."""
+    f = adresler([f"ig/{gun[:7]}/{gun[8:]}/{q}.jpg" for q in ("p1", "p2", "p3", "p4", "s1", "s2")])
+    metin = f"{x['caption']}\n\n{KAPANIS}\n\n{x['tags']}"
+    ig = lambda **k: [{"platform": "instagram", "accountId": hid, **k}]
+    r = {"gonderi": {"content": metin, "mediaItems": [{"type": "image", "url": u, "altText": a} for u, a in zip(f[:4], x["alt"])], "platforms": ig()}}
+    for n, u in ((1, f[4]), (2, f[5])):
+        r[f"hikaye{n}"] = {"mediaItems": [{"type": "image", "url": u}], "platforms": ig(platformSpecificData={"contentType": "story"})}
+    ozet = lambda g: hashlib.sha1(json.dumps([g.get("content"), [(m["url"].split("/ig/")[-1], m.get("altText")) for m in g["mediaItems"]]], ensure_ascii=False).encode()).hexdigest()[:12]
+    return {ad: (g, ozet(g)) for ad, g in r.items()}
+
+
+def gunu_isle(gun, d, hid, gecmis=False):
+    """Bir günün eksiklerini tamamlar; d yerinde güncellenir. Hata listesi döner. Geçmiş günde yalnızca sonuç okunur."""
+    hata, plan = [], None
+    for ad, saat in SAATLER.items():
+        k = d.get(ad)
+        if gecmis and not k:
+            continue
+        if k and (k.get("url") or k.get("iptal") or "plan" not in k):
+            continue  # yayında, elle iptal edilmiş ya da sonucu bekleniyor
+        try:
+            hedef = datetime.datetime.fromisoformat(f"{gun}T{saat}:00+00:00")
+            plan = plan or isler(gun, icerik(gun), hid)
+            g, oz = plan[ad]
+            if k:
+                kod, j = istek("GET", f"posts/{urllib.parse.quote(k['id'])}")
+                if kod == 404:
+                    d[ad] = {**k, "iptal": True}; print(f"{gun} {ad}: Zernio'dan silinmiş, atlanıyor"); continue
+                if kod >= 400:
+                    raise Hata(f"{ad}: durum okunamadı ({kod})")
+                st, url, neden = durumu(govde_icinden(j))
+                if st == "published":
+                    d[ad] = {"id": k["id"], "url": url or "yayında", "saat": k["plan"][-5:]}; print(f"{gun} {ad}: yayında {url}"); continue
+                if st == "cancelled":
+                    d[ad] = {**k, "iptal": True}; continue
+                if gecmis:
+                    if st == "failed":
+                        d[ad] = {**k, "iptal": True, "hata": neden or st}
+                    continue
+                if st != "failed" and (k.get("oz") == oz or st != "scheduled" or simdi() > hedef - datetime.timedelta(minutes=15)):
+                    continue  # planı yerinde
+                if st == "failed":
+                    if k.get("tur", 1) >= 3:
+                        raise Hata(f"{ad}: üç kez denendi, olmadı: {neden}")
+                    print(f"::warning::{gun} {ad} yayınlanamadı, yeniden deneniyor: {neden}")
+                kod, j = istek("DELETE", f"posts/{urllib.parse.quote(k['id'])}")
+                if kod >= 400 and kod != 404:
+                    raise Hata(f"{ad}: eski plan silinemedi ({kod})")
+            tur = (k or {}).get("tur", 0) + 1
+            zaman = hedef if simdi() < hedef - datetime.timedelta(minutes=3) else None
+            d[ad] = {**gonder(ad, g, zaman, str(uuid.uuid5(uuid.NAMESPACE_URL, f"dayisnow:{gun}:{ad}:{oz}:{tur}"))), "oz": oz, "tur": tur}
+            if d[ad].get("hata"):
+                raise Hata(f"{ad}: Instagram kabul etmedi: {d[ad]['hata']}")
+            print(f"{gun} {ad}: " + (f"planlandı {d[ad]['plan']} UTC" if zaman else f"tamam {d[ad].get('url', d[ad].get('not', ''))}"))
+        except Hata as e:
+            hata.append(f"{gun} {e}"); print(f"::warning::{gun} {e}")
+    return hata
 
 
 def main():
-    gun = os.environ.get("GUN", "").strip() or datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    if DENEME and gun < "2027-01-01":  # deneme, yayın başlamadan da ilk günü sınar
-        gun = "2027-01-01"
-    ay, g = gun[:7], gun[8:]
-    dosya = KOK / "ig" / ay / "icerik.json"
-    if not dosya.exists():
-        if gun < "2027-01-01":
-            print("Paylaşımlar 1 Ocak 2027'de başlıyor."); return 0
-        raise Hata(f"{ay} ayının içeriği hazır değil.")
-    x = json.loads(dosya.read_text("utf-8"))[gun]
-    durum = json.loads(DURUM.read_text("utf-8")) if DURUM.exists() else {}
-    d = durum.setdefault(gun, {})
+    bugun = simdi().date()
+    yarin = (bugun + datetime.timedelta(1)).isoformat()
+    dun, bugun = (bugun - datetime.timedelta(1)).isoformat(), bugun.isoformat()
     if not KEY:
-        print("ZERNIO_KEY henüz eklenmemiş; Instagram bağlanınca paylaşım başlar."); return 0
-    if not DENEME and all(k in d for k in ("gonderi", "hikaye1", "hikaye2")):
-        print(f"{gun} zaten paylaşıldı."); return 0
+        print("ZERNIO_KEY eklenmemiş."); return 0
     hid = hesap()
-    f = adresler([f"ig/{ay}/{g}/{q}.jpg" for q in ("p1", "p2", "p3", "p4", "s1", "s2")])
-    metin = f"{x['caption']}\n\n{KAPANIS}\n\n{x['tags']}"
-    ig = lambda **k: [{"platform": "instagram", "accountId": hid, **k}]
-    isler = [("gonderi", {"content": metin, "mediaItems": [{"type": "image", "url": u, "altText": a} for u, a in zip(f[:4], x["alt"])], "platforms": ig(), "publishNow": True})]
-    isler += [(f"hikaye{i}", {"mediaItems": [{"type": "image", "url": u}], "platforms": ig(platformSpecificData={"contentType": "story"}), "publishNow": True}) for i, u in ((1, f[4]), (2, f[5]))]
+    durum = json.loads(DURUM.read_text("utf-8")) if DURUM.exists() else {}
     if DENEME:
-        print(f"DENEME · {gun} · {x['calendar']} · @{HESAP} bağlı, 6 görsel yerinde. Paylaşılacak metin:\n\n{metin}"); return 0
+        x = icerik(yarin)
+        if not x:
+            raise Hata(f"{yarin} içeriği hazır değil.")
+        g = isler(yarin, x, hid)["gonderi"][0]
+        print(f"DENEME · {yarin} · {x['calendar']} · @{HESAP} bağlı, 6 görsel yerinde. Metin:\n\n{g['content']}\n\nKayıt: {json.dumps(durum.get(yarin, {}), ensure_ascii=False)}"); return 0
     hata = []
-    for ad, govde in isler:
-        if ad in d:
-            continue
-        try:
-            d[ad] = {**paylas(gun, ad, hid, govde), "saat": datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M")}
-            print(f"{ad}: tamam {d[ad]['url']}")
-        except Hata as e:
-            hata.append(str(e)); print(f"::warning::{e}")
+    for gun in (dun, bugun, yarin):
+        if gun == dun and not any("plan" in k for k in durum.get(dun, {}).values()):
+            continue  # dünden yalnızca sonucu alınmamış plan varsa bakılır
+        if not icerik(gun):
+            hata.append(f"{gun} içeriği hazır değil"); continue
+        hata += gunu_isle(gun, durum.setdefault(gun, {}), hid, gun == dun)
         DURUM.write_text(json.dumps(durum, ensure_ascii=False, indent=1) + "\n", "utf-8")
     if hata:
         raise Hata(" | ".join(hata))
